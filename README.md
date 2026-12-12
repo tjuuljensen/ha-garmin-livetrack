@@ -2,7 +2,7 @@
 
 Track Garmin LiveTrack activities in Home Assistant. See who is active, display their location on a map, and use activity updates in your dashboards and automations.
 
-**Repository version: `0.2.3`**, with optional elevation-gain attributes and Garmin LiveTrack API v2 support. See the [release notes](docs/releases/v0.2.3.md) and [published releases](https://github.com/tjuuljensen/ha-garmin-livetrack/releases).
+**Repository version: `0.2.4`**, with efficient empty incremental trackpoint handling, optional elevation-gain attributes and Garmin LiveTrack API v2 support. See the [release notes](docs/releases/v0.2.4.md) and [published releases](https://github.com/tjuuljensen/ha-garmin-livetrack/releases).
 
 ![Garmin LiveTrack integration overview showing an integration device and three user devices](docs/images/custom_integration_overview.png)
 
@@ -120,4 +120,4 @@ For other problems, see [troubleshooting](docs/ADVANCED.md#troubleshooting) or [
 
 - [Advanced configuration and reference](docs/ADVANCED.md): email setup, user policies, actions, events, tuning, diagnostics, and local testing.
 - [Architecture](docs/ARCHITECTURE.md) and [Garmin fetch strategy](docs/GARMIN_FETCH_STRATEGY.md): implementation details for contributors.
-- [Development backlog](TODO.md) and [release notes](docs/releases/v0.2.3.md).
+- [Development backlog](TODO.md) and [release notes](docs/releases/v0.2.4.md).

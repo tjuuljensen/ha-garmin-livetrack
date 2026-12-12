@@ -139,8 +139,12 @@ Trackpoint extraction logic:
 
 Trackpoint result surface:
 - `GarminTrackpointResult`
-- `ok=True` only when usable points are found
-- otherwise returns structured errors such as `missing_trackpoints`
+- `ok=True` when usable points are found, or when an error-free HTTP 2xx
+  incremental request (with an effective `begin`) returns an explicit empty
+  array: `[]`, `{"trackPoints": []}`, `{"trackpoints": []}` or `{"points": []}`
+- other point-less payloads (including `{}`, JSON `null`, and unknown envelopes)
+  still return `missing_trackpoints`; HTTP, JSON, and request errors are preserved
+- an empty initial request without `begin` still uses the existing recovery path
 
 ## CSRF Retry Model
 Entry point: `GarminLiveTrackClient._fetch_with_csrf_retry()`.
@@ -242,10 +246,12 @@ When Garmin-frequency gating is enabled:
 3. if the next point is not due, retain the current point/count and mark the source as `deferred`
 4. otherwise call `fetch_trackpoints(begin=last_point.timestamp)` and keep points newer than the previous point
 5. if new points exist, increase the count and use the newest point
-6. if the response has no errors and `begin` was supplied, retain the current point/count when all returned points are duplicates
+6. if the response has no errors and `begin` was supplied, retain the current point/count when the response is explicitly empty or contains only duplicate/older points
 7. otherwise call `fetch_legacy_full()` and filter its points by timestamp as well
 
-An empty trackpoint response currently carries a `missing_trackpoints` error and takes the fallback path. It is not treated like an error-free response containing only duplicate points.
+A successful empty incremental response retains the latest session metadata and
+last-known point without a legacy fetch. No-progress tracking, session finalization,
+and the adaptive scheduling rules continue to run as before.
 
 After the fetch, `_refresh_once()` updates Garmin publishing frequency and computes the next allowed fetch time. Unlike `fetch_full()`, the adaptive path bootstraps page context separately in `fetch_session()` and `fetch_trackpoints()`.
 

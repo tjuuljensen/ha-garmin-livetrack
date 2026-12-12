@@ -1,6 +1,6 @@
 # Advanced Configuration and Reference
 
-Start with the [README](../README.md) for installation and everyday use. This guide covers optional configuration, automation interfaces, troubleshooting, and development. Examples and action names match repository version `0.2.3`.
+Start with the [README](../README.md) for installation and everyday use. This guide covers optional configuration, automation interfaces, troubleshooting, and development. Examples and action names match repository version `0.2.4`.
 
 ## Contents
 
@@ -130,7 +130,7 @@ This keeps entity state, events, and diagnostics stable without hiding Garmin-sp
 The integration lets you override the HTTP User-Agent used for Garmin page and API requests.
 
 Default:
-- `HomeAssistant-GarminLiveTrack/0.2.3`
+- `HomeAssistant-GarminLiveTrack/0.2.4`
 
 Typical reasons to change it:
 - Garmin behaves differently for different clients
