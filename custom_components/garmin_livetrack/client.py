@@ -223,16 +223,26 @@ class GarminLiveTrackClient:
             page_context=page_context,
         )
         points = self._find_trackpoints(payload)
+        # Only explicit empty collections on a successful incremental request
+        # mean "no new points"; unknown payloads must still trigger recovery.
+        empty_incremental = (
+            self._coerce_begin(begin) is not None
+            and not errors
+            and api_status is not None
+            and 200 <= api_status < 300
+            and payload in ([], {"trackPoints": []}, {"trackpoints": []}, {"points": []})
+        )
+        ok = bool(points) or empty_incremental
         result = GarminTrackpointResult(
-            ok=bool(points),
+            ok=ok,
             trackpoints=points,
             errors=errors,
-            source={"trackpoints_source": "trackpoints_common" if points else "none"},
+            source={"trackpoints_source": "trackpoints_common" if ok else "none"},
             page_status=context.page_status,
             api_status=api_status,
             csrf_found=context.csrf_found,
         )
-        if not points:
+        if not result.ok:
             result.errors.append(LiveTrackError("missing_trackpoints", "No trackpoints", datetime.now(UTC), True))
         return result
 
