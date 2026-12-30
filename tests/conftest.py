@@ -1,5 +1,5 @@
 import asyncio
-import tempfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,7 +71,7 @@ class _FakeConfigEntries:
 
 
 class _FakeHass:
-    def __init__(self, loop):
+    def __init__(self, loop, config_dir):
         self.loop = loop
         self.bus = _FakeBus()
         self.services = _FakeServices()
@@ -79,7 +79,10 @@ class _FakeHass:
         self.states = type("States", (), {"async_entity_ids": lambda self: []})()
         self.data = {}
         self.is_running = True
-        self.config = type("Config", (), {"config_dir": tempfile.gettempdir()})()
+        self.config = SimpleNamespace(
+            config_dir=str(config_dir),
+            path=lambda *parts: str(config_dir.joinpath(*parts)),
+        )
 
     def async_create_task(self, coro):
         return self.loop.create_task(coro)
@@ -89,5 +92,5 @@ class _FakeHass:
 
 
 @pytest.fixture
-async def hass():
-    return _FakeHass(asyncio.get_running_loop())
+async def hass(tmp_path):
+    return _FakeHass(asyncio.get_running_loop(), tmp_path)

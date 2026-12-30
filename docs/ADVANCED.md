@@ -411,7 +411,11 @@ The repair signal is reserved for more durable anomalies such as:
 If those patterns repeat, Home Assistant should also raise a Garmin LiveTrack repair issue indicating that the Garmin response shape may have changed.
 
 ## Local Testing
-Run the full repo pytest suite from the repository root in a Python 3.12 environment aligned with CI:
+CI uses Python 3.14 with the latest compatible Home Assistant release. It treats warnings as errors except for the known aiohttp deprecation from Home Assistant's own HTTP server. The local scripts show all warnings and default to Python 3.12 for compatibility testing.
+
+To test with the CI interpreter, use `-PythonCommand "py -3.14"` on Windows or `--python python3.14` on Linux/macOS. Add the recreate option below when switching Python versions in an existing test environment.
+
+Run the suite from the repository root:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\test-local.ps1

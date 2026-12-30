@@ -6,10 +6,13 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: '3.14'
       - run: pip install pytest pytest-asyncio homeassistant
-      - run: echo "PYTHONPATH=${GITHUB_WORKSPACE}" >> $GITHUB_ENV
-      - run: pytest -q
+      # Core 2026.12 subclasses aiohttp.web.Application. Keep the exception
+      # specific to Core's HTTP server and fail on every other warning.
+      - run: >-
+          python -m pytest -q -W error
+          -W "ignore:Inheritance class HomeAssistantApplication from web.Application is discouraged:DeprecationWarning:homeassistant.components.http.server"

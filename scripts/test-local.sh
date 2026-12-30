@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Purpose: Run the full local pytest suite in an isolated Python 3.12 environment aligned with CI.
+# Purpose: Run the full local pytest suite in an isolated environment (Python 3.12 by default, 3.14 for CI parity).
 # Behavior:
 # - Creates (or reuses) `.venv-test` with the selected Python launcher.
 # - Installs test dependencies used by CI.

@@ -4,7 +4,9 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from homeassistant.config_entries import ConfigEntries
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from custom_components.garmin_livetrack.binary_sensor import GarminUserActiveBinarySensor
@@ -61,6 +63,12 @@ def test_unidentified_session_has_readable_name_and_same_identity():
 
 async def test_existing_entity_id_and_user_name_survive_naming_change(tmp_path):
     hass = HomeAssistant(str(tmp_path))
+    # Current Core waits for config entries and devices before loading entities.
+    hass.config_entries = ConfigEntries(hass, {})
+    await hass.config_entries.async_initialize()
+    if hasattr(dr, "async_setup"):
+        dr.async_setup(hass)
+    await dr.async_load(hass)
     registry = er.async_get(hass)
     await registry.async_load()
     existing = registry.async_get_or_create(
