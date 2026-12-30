@@ -320,16 +320,13 @@ Current policy:
 - `403` after the CSRF refresh retry still fails
   - start at 60 seconds
   - cap at 300 seconds
-- retryable request failures such as request errors or malformed responses
+- retryable request failures including timeouts and malformed responses
   - start at 30 seconds
   - cap at 600 seconds
 
-Success clears all backoff state.
+A successful poll without transport errors clears backoff. Page and API timeouts use the existing request error codes. A fallback can still supply newer points. If it only returns metadata or old points after a request error, the coordinator preserves the previous point, point count and `last_success`.
 
-Important boundary:
-- backoff delays Garmin fetches
-- it does not suspend lifecycle control
-- no-progress, stale, ending, and finalization logic still run while a session is cooling down
+During an outage, cooldown cycles still check for a known end time, maximum runtime and `fetch_stale`. The coordinator skips inactivity inference until it receives a successful response. Missing fields caused by transport failures do not count toward a Garmin response format warning.
 
 ## Normalization Boundaries
 Activity normalization lives in `models.py` and `icons.py`.

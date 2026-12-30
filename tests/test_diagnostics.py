@@ -1,6 +1,7 @@
 import pytest
 
 from custom_components.garmin_livetrack.diagnostics import async_get_config_entry_diagnostics
+from custom_components.garmin_livetrack.models import LiveTrackStatus
 
 
 @pytest.mark.asyncio
@@ -51,7 +52,7 @@ async def test_diagnostics_exposes_backoff_state_without_token(hass):
     session.garmin_user = "Runner"
     session.activity_type = "running"
     session.activity_type_raw = "Trail Running"
-    session.status = type("Status", (), {"value": "active"})()
+    session.status = LiveTrackStatus.ACTIVE
     session.trackpoint_count = 12
     session.errors = []
     coord.session = session

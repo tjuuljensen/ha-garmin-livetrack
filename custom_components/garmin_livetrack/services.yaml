@@ -26,7 +26,7 @@ reload_users:
   description: Reload known users from storage.
 refresh_session:
   name: Refresh Session
-  description: Request a refresh for one active session using session_id or session_id_hash. Transport backoff still applies.
+  description: Refresh an open session by session_id or session_id_hash and restart polling if it failed. Transport backoff still applies.
   fields:
     session_id:
       required: false
@@ -38,7 +38,7 @@ refresh_session:
         text:
 refresh_all:
   name: Refresh All
-  description: Request a refresh for all active sessions. Transport backoff still applies.
+  description: Refresh all open sessions and restart any failed pollers. Transport backoff still applies.
 set_user_policy:
   name: Set User Policy
   description: Update user tracking policy and activity overrides.

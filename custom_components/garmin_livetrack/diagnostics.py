@@ -1,3 +1,4 @@
+from .coordinator import active_session_counts
 from .models import stable_session_hash
 
 
@@ -10,7 +11,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
     return {
         "options": options,
         "effective_user_agent": manager._effective_user_agent(),
-        "active_session_count": len(sessions),
+        "active_session_count": active_session_counts(sessions)["active_count"],
         "ended_session_count": len(ended_sessions),
         "startup_debug": getattr(manager, "startup_debug", {}),
         "service_shape_change": {

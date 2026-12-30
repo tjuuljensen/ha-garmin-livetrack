@@ -12,6 +12,7 @@ from homeassistant.core import Event, SupportsResponse, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
+from .client import GarminFetchResult
 from .const import (
     CONF_ACCEPT_FIRST_SEEN_USERS,
     CONF_ACTIVITY_FILTER,
@@ -49,6 +50,7 @@ from .icons import activity_icon
 from .models import (
     distance_km_from_m,
     duration_hms_from_seconds,
+    LiveTrackError,
     LiveTrackIdentity,
     LiveTrackPoint,
     LiveTrackSession,
@@ -82,6 +84,17 @@ ACTIVE_STATES = {
 }
 
 
+def active_session_counts(sessions: dict[str, LiveTrackSessionCoordinator]) -> dict[str, int]:
+    """Split active sessions by point availability, even during a fetch."""
+    active = [c.session for c in sessions.values() if c.session.status in ACTIVE_STATES]
+    tracking = sum(s.trackpoint_count > 0 for s in active)
+    return {
+        "active_count": len(active),
+        "tracking_count": tracking,
+        "waiting_count": len(active) - tracking,
+    }
+
+
 @dataclass
 class AddUrlResult:
     ok: bool
@@ -107,6 +120,8 @@ class LiveTrackSessionCoordinator:
         self.session = session
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
+        self._refresh_lock = asyncio.Lock()
+        self._failure_since: datetime | None = None
         self.end_reason: str | None = None
         self._no_progress_since: datetime | None = None
         self._last_progress_count: int = 0
@@ -122,7 +137,7 @@ class LiveTrackSessionCoordinator:
         self.consecutive_http_failures: int = 0
         self.last_http_status: int | None = None
 
-    async def async_start(self) -> None:
+    async def async_start(self, *, wait_first: bool = False) -> None:
         if self._task and not self._task.done():
             return
         self._stop.clear()
@@ -133,7 +148,7 @@ class LiveTrackSessionCoordinator:
             self.session.identity.source.value,
             self.session.garmin_user or "unknown",
         )
-        self._task = self.manager.hass.async_create_task(self._run_loop())
+        self._task = self.manager.hass.async_create_task(self._run_loop(wait_first=wait_first))
 
     async def async_stop(self, reason: str = "manual") -> None:
         self.end_reason = reason
@@ -148,10 +163,31 @@ class LiveTrackSessionCoordinator:
     async def async_first_fetch(self) -> None:
         await self._refresh_once()
 
-    async def _run_loop(self) -> None:
+    async def async_manual_refresh(self) -> None:
+        """Recover a failed poller only if the refresh leaves this session open."""
+        async with self._refresh_lock:
+            sid = self.session.identity.session_id
+            if self._stop.is_set() or self.manager.sessions.get(sid) is not self:
+                return
+            await self._refresh_once()
+            if (
+                self._task is not None and self._task.done()
+                and self.manager.sessions.get(sid) is self
+                and self.session.status in ACTIVE_STATES
+                and not self._stop.is_set()
+            ):
+                await self.async_start(wait_first=True)
+                self.manager._notify_listeners()
+
+    async def _run_loop(self, *, wait_first: bool = False) -> None:
+        if wait_first:
+            await self._wait_for_next_poll()
         while not self._stop.is_set():
             try:
-                await self._refresh_once()
+                async with self._refresh_lock:
+                    if self._stop.is_set():
+                        return
+                    await self._refresh_once()
             except Exception as err:  # noqa: BLE001
                 self.manager.last_error = f"poll_error:{type(err).__name__}"
                 self.session.status = LiveTrackStatus.GARMIN_ERROR
@@ -165,17 +201,19 @@ class LiveTrackSessionCoordinator:
                 LiveTrackStatus.GARMIN_ERROR,
             }:
                 break
-            interval = self.manager._effective_update_interval_seconds()
-            if self.session.status == LiveTrackStatus.WAITING_FOR_TRACKPOINT:
-                initial_wait_minutes = self.manager._effective_initial_trackpoint_wait_minutes()
-                within_initial = (datetime.now(UTC) - self.session.first_seen) < timedelta(minutes=initial_wait_minutes)
-                if within_initial:
-                    interval = min(interval, 10)
-            timeout = self.manager._loop_wait_seconds(interval, self.next_trackpoints_allowed_at)
-            try:
-                await asyncio.wait_for(self._stop.wait(), timeout=timeout)
-            except asyncio.TimeoutError:
-                pass
+            await self._wait_for_next_poll()
+
+    async def _wait_for_next_poll(self) -> None:
+        interval = self.manager._effective_update_interval_seconds()
+        if self.session.status == LiveTrackStatus.WAITING_FOR_TRACKPOINT:
+            initial_wait_minutes = self.manager._effective_initial_trackpoint_wait_minutes()
+            if datetime.now(UTC) - self.session.first_seen < timedelta(minutes=initial_wait_minutes):
+                interval = min(interval, 10)
+        timeout = self.manager._loop_wait_seconds(interval, self.next_trackpoints_allowed_at)
+        try:
+            await asyncio.wait_for(self._stop.wait(), timeout=timeout)
+        except TimeoutError:
+            pass
 
     async def _refresh_once(self) -> None:
         now = datetime.now(UTC)
@@ -183,16 +221,29 @@ class LiveTrackSessionCoordinator:
             await self._handle_backoff_window(now)
             return
         self.session.status = LiveTrackStatus.FETCHING
-        previous_last_point = self.session.last_point
-        previous_last_timestamp = previous_last_point.timestamp if previous_last_point else None
-        fetch = await self._fetch_runtime_state()
+        try:
+            fetch = await self._fetch_runtime_state()
+        except TimeoutError:
+            # A timeout around the whole fetch must use the same retry path.
+            fetch = GarminFetchResult(ok=False)
+            fetch.errors.append(LiveTrackError("session_request_error", "TimeoutError", fetch.fetched_at, True))
+        if self._stop.is_set():
+            # A manual refresh can outlive a concurrent stop or unload.
+            return
         self.session.last_fetch = fetch.fetched_at
         self.last_page_status = fetch.page_status
         self.last_api_status = fetch.api_status
         self.last_source_branch = str(fetch.source.get("trackpoints_source", "none")) if isinstance(fetch.source, dict) else "none"
         self.session.errors.extend(fetch.errors[-3:])
         self._apply_fetch_backoff(fetch)
-        if fetch.errors:
+        request_error = next(
+            (e for e in fetch.errors if e.code.endswith(("_request_error", "_http_error"))),
+            None,
+        )
+        if request_error:
+            # A failed request can also produce synthetic missing_* errors.
+            self.manager.last_error = request_error.code
+        elif fetch.errors:
             self.manager.last_error = fetch.errors[-1].code
             codes = {e.code for e in fetch.errors}
             issue_worthy_missing_trackpoints = (
@@ -205,8 +256,6 @@ class LiveTrackSessionCoordinator:
             await self.manager._clear_shape_change_anomaly()
 
         if fetch.ok:
-            first_success = self.session.last_success is None
-            self.session.last_success = fetch.fetched_at
             self.session.garmin_user = (fetch.session.get("userDisplayName") or "").strip() or self.session.garmin_user
             activity_raw = (
                 fetch.session.get("activityType")
@@ -225,54 +274,61 @@ class LiveTrackSessionCoordinator:
             self.session.start = parse_garmin_datetime(fetch.session.get("start")) or self.session.start
             self.session.expected_end = parse_garmin_datetime(fetch.session.get("end")) or self.session.expected_end
             self._update_trackpoint_frequency(fetch.session)
-            self.session.trackpoint_count = fetch.trackpoint_count
-            trackpoints = getattr(fetch, "trackpoints", None)
-            if trackpoints:
-                point = self._to_point_sequence(trackpoints, previous_last_point)
-            else:
-                point = self._to_point(fetch.last_trackpoint)
-                if point:
-                    self._enrich_point(point, previous_last_point)
-            self.session.last_point = point or self.session.last_point
 
-            if self.session.trackpoint_count > 0:
-                self.session.status = LiveTrackStatus.ACTIVE
-            else:
-                self.session.status = LiveTrackStatus.WAITING_FOR_TRACKPOINT
+        # A metadata-only or replayed fallback cannot confirm a successful poll.
+        if not fetch.ok or (
+            request_error and not self._new_trackpoints(getattr(fetch, "trackpoints", []), self.session.last_point)
+        ):
+            await self._handle_fetch_failure(fetch.fetched_at)
+            return
 
-            if self.session.last_point and self.post_trackpoint_frequency_s:
-                self.next_trackpoints_allowed_at = self._compute_next_trackpoints_allowed_at(self.session.last_point.timestamp)
-            elif self.manager._uses_garmin_trackpoint_frequency():
-                self.next_trackpoints_allowed_at = fetch.fetched_at + timedelta(seconds=max(2, self.manager._effective_update_interval_seconds()))
+        self._failure_since = None
+        await self._apply_successful_fetch(fetch)
 
-            if first_success and not self._logged_first_success:
-                self._logged_first_success = True
-                self.manager.startup_debug[f"first_success_{stable_session_hash(self.session.identity.session_id)}"] = fetch.fetched_at.isoformat()
-                _LOGGER.debug(
-                    "Garmin LiveTrack startup diag: first fetch success for session=%s status=%s trackpoints=%s source=%s user=%s",
-                    stable_session_hash(self.session.identity.session_id),
-                    self.session.status.value,
-                    self.session.trackpoint_count,
-                    self.last_source_branch,
-                    self.session.garmin_user or "unknown",
-                )
-
-            current_timestamp = self.session.last_point.timestamp if self.session.last_point else None
-            if current_timestamp and current_timestamp != previous_last_timestamp:
-                self.manager._fire_point_received(self.session)
-
-            if await self._handle_no_progress(now=fetch.fetched_at):
-                return
-            await self._handle_end_state(first_success=first_success)
+    async def _apply_successful_fetch(self, fetch: GarminFetchResult) -> None:
+        previous_last_point = self.session.last_point
+        previous_last_timestamp = previous_last_point.timestamp if previous_last_point else None
+        first_success = self.session.last_success is None
+        self.session.last_success = fetch.fetched_at
+        self.session.trackpoint_count = fetch.trackpoint_count
+        trackpoints = getattr(fetch, "trackpoints", None)
+        if trackpoints:
+            point = self._to_point_sequence(trackpoints, previous_last_point)
         else:
-            stale_cutoff = timedelta(minutes=self.manager._effective_stale_minutes())
-            if self.session.last_success and (datetime.now(UTC) - self.session.last_success) > stale_cutoff:
-                self.session.status = LiveTrackStatus.STALE
-                self.end_reason = "fetch_stale"
-                await self.manager.async_finalize_session(self, self.end_reason)
-                return
-            else:
-                self.session.status = LiveTrackStatus.WAITING_FOR_TRACKPOINT
+            point = self._to_point(fetch.last_trackpoint)
+            if point:
+                self._enrich_point(point, previous_last_point)
+        self.session.last_point = point or self.session.last_point
+
+        if self.session.trackpoint_count > 0:
+            self.session.status = LiveTrackStatus.ACTIVE
+        else:
+            self.session.status = LiveTrackStatus.WAITING_FOR_TRACKPOINT
+
+        if self.session.last_point and self.post_trackpoint_frequency_s:
+            self.next_trackpoints_allowed_at = self._compute_next_trackpoints_allowed_at(self.session.last_point.timestamp)
+        elif self.manager._uses_garmin_trackpoint_frequency():
+            self.next_trackpoints_allowed_at = fetch.fetched_at + timedelta(seconds=max(2, self.manager._effective_update_interval_seconds()))
+
+        if first_success and not self._logged_first_success:
+            self._logged_first_success = True
+            self.manager.startup_debug[f"first_success_{stable_session_hash(self.session.identity.session_id)}"] = fetch.fetched_at.isoformat()
+            _LOGGER.debug(
+                "Garmin LiveTrack startup diag: first fetch success for session=%s status=%s trackpoints=%s source=%s user=%s",
+                stable_session_hash(self.session.identity.session_id),
+                self.session.status.value,
+                self.session.trackpoint_count,
+                self.last_source_branch,
+                self.session.garmin_user or "unknown",
+            )
+
+        current_timestamp = self.session.last_point.timestamp if self.session.last_point else None
+        if current_timestamp and current_timestamp != previous_last_timestamp:
+            self.manager._fire_point_received(self.session)
+
+        if await self._handle_no_progress(now=fetch.fetched_at):
+            return
+        await self._handle_end_state(first_success=first_success)
 
         self.manager._notify_listeners()
         self.manager.hass.bus.async_fire(
@@ -326,6 +382,7 @@ class LiveTrackSessionCoordinator:
         legacy = await self.manager.client.fetch_legacy_full(self.session.identity)
         if self.session.last_point:
             fallback_points = self._new_trackpoints(legacy.trackpoints, self.session.last_point)
+            legacy.trackpoints = fallback_points
             if fallback_points:
                 legacy.trackpoint_count = current_count + len(fallback_points)
                 legacy.last_trackpoint = fallback_points[-1]
@@ -401,7 +458,30 @@ class LiveTrackSessionCoordinator:
         return payload
 
 
+    async def _handle_fetch_failure(self, now: datetime) -> None:
+        """Keep known points during an outage without inferring inactivity."""
+        if self._failure_since is None:
+            # A restored session may be hours old before its first local poll.
+            self._failure_since = self.session.last_success or now
+        self.session.status = (
+            LiveTrackStatus.ACTIVE if self.session.trackpoint_count else LiveTrackStatus.WAITING_FOR_TRACKPOINT
+        )
+        await self._handle_end_state()
+        if self.session.status not in ACTIVE_STATES:
+            return
+        stale_cutoff = timedelta(minutes=self.manager._effective_stale_minutes())
+        if self._safe_elapsed(now, self._failure_since) >= stale_cutoff:
+            self.session.status = LiveTrackStatus.STALE
+            self.end_reason = "fetch_stale"
+            await self.manager.async_finalize_session(self, self.end_reason)
+            return
+        self.manager._notify_listeners()
+        self.manager.hass.bus.async_fire(EVENT_SESSION_UPDATED, self.manager._session_event_payload(self.session))
+
     async def _handle_backoff_window(self, now: datetime) -> None:
+        if self._failure_since is not None:
+            await self._handle_fetch_failure(now)
+            return
         if self.session.status not in {LiveTrackStatus.ENDING, LiveTrackStatus.ENDED, LiveTrackStatus.STALE, LiveTrackStatus.EXPIRED, LiveTrackStatus.STOPPED}:
             if self.session.trackpoint_count > 0:
                 self.session.status = LiveTrackStatus.ACTIVE
@@ -1136,6 +1216,7 @@ class GarminLiveTrackManager:
 
     async def async_finalize_session(self, coord: LiveTrackSessionCoordinator, reason: str) -> None:
         sid = self._session_key(coord.session.identity.session_id)
+        coord._stop.set()
         if reason == "no_trackpoints":
             await self._record_shape_change_anomaly()
         self.ended_session_debug[sid] = self._debug_snapshot(coord)
@@ -1375,13 +1456,13 @@ class GarminLiveTrackManager:
                     break
         if not target_sid:
             return False
-        await self.sessions[target_sid]._refresh_once()
+        await self.sessions[target_sid].async_manual_refresh()
         return True
 
     async def async_refresh_all(self) -> int:
         count = 0
         for coord in list(self.sessions.values()):
-            await coord._refresh_once()
+            await coord.async_manual_refresh()
             count += 1
         return count
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from homeassistant.components.binary_sensor import BinarySensorEntity
 
-from .coordinator import ACTIVE_STATES
+from .coordinator import ACTIVE_STATES, active_session_counts
 from .icons import activity_icon
 from .models import (
     distance_km_from_m,
@@ -91,7 +91,7 @@ class GarminAnyActiveBinarySensor(_BaseBinary):
             for c in active
         ]
         return {
-            "active_count": len(active),
+            **active_session_counts(self.manager.sessions),
             "active_users": [item["user"] for item in summaries],
             "active_activities": [item["activity"] for item in summaries],
             "active_summaries": summaries,

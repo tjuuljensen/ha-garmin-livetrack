@@ -214,7 +214,9 @@ Current backoff policy:
 - `403` after the CSRF retry path still fails: 1 minute initially, capped at 5 minutes
 - successful fetch: clear backoff state
 
-The backoff model delays Garmin requests, but it does not suspend lifecycle progression. No-progress, stale, ending, and finalization logic remain the controlling lifecycle layer.
+The client treats request timeouts as retryable failures. During a fetch outage, the coordinator retains the last point and checks for a known end time, maximum runtime and `fetch_stale` on each cycle, including during backoff. Inactivity inference requires successful observations. A fallback that only repeats old points after a transport failure cannot advance `last_success`.
+
+Manual refreshes and scheduled polls share a per-session lock. Manual refresh can restart a failed task if the same session is still open. The restarted task waits for the next polling interval because the action has already requested a refresh.
 
 ## Diagnostics And Repairs
 ### Diagnostics
@@ -228,7 +230,7 @@ Diagnostics provide:
 
 ### Shape-change repair signal
 
-The manager counts missing-session responses, missing trackpoints after a session has produced points, and sessions finalized with `no_trackpoints`. Repeated anomalies can raise a Home Assistant repair issue. Initial waits without trackpoints do not increment the signal on every poll.
+The manager counts missing-session responses, missing trackpoints after a session has produced points, and sessions finalized with `no_trackpoints`. Repeated anomalies can raise a Home Assistant repair issue. Initial waits without trackpoints do not increment the signal on every poll. Request and HTTP errors take precedence over missing-data errors from the same poll and do not increment the signal.
 
 Successful error-free fetches for sessions with existing points reduce the count. The signal is exposed through `sensor.garmin_livetrack_last_error` attributes and diagnostics.
 

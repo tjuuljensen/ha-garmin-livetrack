@@ -142,7 +142,7 @@ class GarminLiveTrackClient:
         except aiohttp.InvalidURL:
             context.errors.append(LiveTrackError("page_url_error", "Invalid page URL", datetime.now(UTC), False))
             return context
-        except aiohttp.ClientError as err:
+        except (aiohttp.ClientError, TimeoutError) as err:
             context.errors.append(LiveTrackError("page_request_error", type(err).__name__, datetime.now(UTC), True))
             return context
         return context
@@ -180,7 +180,7 @@ class GarminLiveTrackClient:
             except aiohttp.InvalidURL:
                 errors.append(LiveTrackError(f"{error_prefix}_url_error", "Invalid session API URL", datetime.now(UTC), False))
                 return {}, context, None, errors
-            except aiohttp.ClientError as err:
+            except (aiohttp.ClientError, TimeoutError) as err:
                 errors.append(LiveTrackError(f"{error_prefix}_request_error", type(err).__name__, datetime.now(UTC), True))
                 return {}, context, None, errors
             except json.JSONDecodeError:

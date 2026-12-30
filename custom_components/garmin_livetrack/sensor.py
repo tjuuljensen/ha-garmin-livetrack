@@ -4,6 +4,7 @@ from homeassistant.components.sensor import SensorEntity
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import CONF_EXPOSE_DEBUG_ATTRIBUTES, DEFAULT_EXPOSE_DEBUG_ATTRIBUTES, DOMAIN
+from .coordinator import active_session_counts
 from .icons import activity_icon
 from .models import (
     distance_km_from_m,
@@ -253,7 +254,12 @@ class GarminActiveCountSensor(_BaseManagerSensor):
 
     @property
     def native_value(self):
-        return len(self.manager.sessions)
+        return active_session_counts(self.manager.sessions)["active_count"]
+
+    @property
+    def extra_state_attributes(self):
+        counts = active_session_counts(self.manager.sessions)
+        return {key: counts[key] for key in ("tracking_count", "waiting_count")}
 
 
 class GarminLastErrorSensor(_BaseManagerSensor):
@@ -343,7 +349,9 @@ class GarminUserStatusSensor(_BaseManagerSensor):
                     "page_status": coord.last_page_status if coord else debug.get("page_status"),
                     "api_status": coord.last_api_status if coord else debug.get("api_status"),
                     "trackpoints_source": coord.last_source_branch if coord else debug.get("trackpoints_source", "ended"),
-                    "poll_task_alive": bool(coord and coord._task and not coord._task.done()),
+                    "poll_task_alive": bool(
+                        coord and coord._task and not coord._task.done() and s.status.value != "garmin_error"
+                    ),
                     "post_trackpoint_frequency_s": coord.post_trackpoint_frequency_s if coord else debug.get("post_trackpoint_frequency_s"),
                     "last_trackpoint_fetch": coord.last_trackpoint_fetch.isoformat() if coord and coord.last_trackpoint_fetch else debug.get("last_trackpoint_fetch"),
                     "next_trackpoints_allowed_at": coord.next_trackpoints_allowed_at.isoformat() if coord and coord.next_trackpoints_allowed_at else debug.get("next_trackpoints_allowed_at"),

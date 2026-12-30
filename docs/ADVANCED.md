@@ -1,6 +1,6 @@
 # Advanced Configuration and Reference
 
-Start with the [README](../README.md) for installation and everyday use. This guide covers optional configuration, automation interfaces, troubleshooting, and development. Examples and action names match repository version `0.2.4`.
+Start with the [README](../README.md) for installation and everyday use. This guide covers optional configuration, automation interfaces, troubleshooting, and development. Examples and action names match repository version `0.2.5`.
 
 ## Contents
 
@@ -130,7 +130,7 @@ This keeps entity state, events, and diagnostics stable without hiding Garmin-sp
 The integration lets you override the HTTP User-Agent used for Garmin page and API requests.
 
 Default:
-- `HomeAssistant-GarminLiveTrack/0.2.4`
+- `HomeAssistant-GarminLiveTrack/0.2.5`
 
 Typical reasons to change it:
 - Garmin behaves differently for different clients
@@ -165,14 +165,14 @@ Fields:
 - `session_id_hash` optional
 
 ### `garmin_livetrack.refresh_session`
-Request an immediate refresh for one active session. Supply either `session_id` or `session_id_hash`; omitting both does nothing. Transport backoff still applies.
+Refresh one open session by `session_id` or `session_id_hash`. Omitting both does nothing. If an unexpected error stopped polling, the action restarts it when the session remains open. Transport backoff still applies.
 
 Fields:
 - `session_id` optional
 - `session_id_hash` optional
 
 ### `garmin_livetrack.refresh_all`
-Request an immediate refresh for all active sessions. Transport backoff still applies.
+Refresh all open sessions, including any with a failed polling task. The same recovery and backoff rules apply as for `refresh_session`.
 
 ### `garmin_livetrack.clear_ended`
 Clear retained ended sessions.
@@ -241,6 +241,13 @@ These are attached to one integration-level Garmin LiveTrack device:
 - `binary_sensor.garmin_livetrack_any_active`
 - `sensor.garmin_livetrack_active_count`
 - `sensor.garmin_livetrack_last_error`
+
+Both Active Count and Any Active expose two attributes that add up to the total, including during a fetch or while a session is ending.
+
+- `tracking_count` counts active sessions with at least one trackpoint. This includes sessions temporarily showing their last known position during a retry.
+- `waiting_count` counts active sessions with no trackpoints yet.
+
+For example, to display only the number of sessions with points, use `{{ state_attr('sensor.garmin_livetrack_active_count', 'tracking_count') }}`. A session in `garmin_error` is excluded from both counts until polling recovers.
 
 `binary_sensor.garmin_livetrack_any_active` also exposes aggregate attributes:
 - `active_count`
@@ -321,7 +328,7 @@ Temporary failures apply per-session backoff:
 - `5xx` and retryable request failures: 30 seconds initially, increasing up to 10 minutes
 - `403` after the CSRF retry fails: 1 minute initially, increasing up to 5 minutes
 
-Successful requests clear backoff. Lifecycle handling continues during cooldowns.
+Request timeouts follow the retryable failure schedule. A successful poll without transport errors clears backoff. During an outage, the last point, metrics and `last_success` remain available. Check `last_trackpoint_time` for the age of the last point.
 
 Recoverable sessions and retained ended-session summaries are restored from Home Assistant storage after a restart. Restored pollers wait for `Startup poll defer` before fetching.
 
@@ -350,7 +357,7 @@ An explicit Garmin `END` point finalizes the session immediately. A Garmin end t
 
 For sessions with points but no `END`, the no-progress timeout leads to `ending` and then `ended`, with reason `inactive_no_end`. The finalization window is measured from the start of the no-progress period, so `ending` may be brief when that window has already elapsed.
 
-Sessions that never produce points become `stale` after the initial trackpoint wait plus the stale timeout, unless an end timestamp already identifies them as finished. Prolonged fetch failures can also produce `stale`; the maximum runtime produces `expired`, and a manual stop produces `stopped`.
+When Garmin responds successfully but never provides points, the session becomes `stale` after the initial trackpoint wait plus the stale timeout, unless an end timestamp already identifies it as finished. Continuous fetch failures produce `stale` with reason `fetch_stale` once the stale timeout elapses from the last successful poll, or from the first failure if no poll has succeeded since startup. This check also runs during cooldowns. The maximum runtime produces `expired`, and a manual stop produces `stopped`.
 
 The status sensor attribute `end_reason` explains why a session finished.
 
